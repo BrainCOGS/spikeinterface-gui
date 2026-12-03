@@ -31,6 +31,9 @@ def test_closed_web_windows_are_released(analyzer_folder):
             analyzer, mode="web", start_app=False, panel_window_servable=False,
             curation=True, curation_dict=make_curation_dict(analyzer),
         )
+        # views in tabs that were never opened are built on demand; build them all, so every table exists
+        for name in list(win._deferred_views):
+            win.get_view(name)
         assert "unitlist" in win.views and "spikelist" in win.views
         del win
     assert _live_controllers() == before
@@ -44,3 +47,19 @@ def test_web_layout_is_static(analyzer_folder):
     grid = win.main_layout[0]
     assert type(grid) is pn.GridSpec
     assert len(grid.objects) == len(win.all_tabs)
+
+
+def test_hidden_tab_views_are_built_on_demand(analyzer_folder):
+    """Only each zone's visible view is built at start; the others are built when first asked for."""
+    pytest.importorskip("panel")
+    analyzer = si.load_sorting_analyzer(analyzer_folder / "sorting_analyzer", load_extensions=False)
+    win = run_mainwindow(analyzer, mode="web", start_app=False, panel_window_servable=False)
+    assert win._deferred_views, "the default layout has views in background tabs"
+    name = next(iter(win._deferred_views))
+    assert name not in win.views
+    built = []
+    win.view_created_callbacks.append(lambda view_name, view: built.append(view_name))
+    view = win.get_view(name)
+    assert view is win.views[name] and built == [name]
+    assert name not in win._deferred_views
+    assert win.get_view(name) is view  # built once
