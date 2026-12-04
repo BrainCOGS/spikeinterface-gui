@@ -300,8 +300,6 @@ class PanelMainWindow:
     def create_main_layout(self):
         from .utils_panel import KeyboardShortcut, KeyboardShortcuts
 
-        pn.extension("gridstack")
-
         preset = self.layout_dict
 
         layout_zone = {}
@@ -330,12 +328,11 @@ class PanelMainWindow:
                     )
                 )
 
-        # Create GridStack layout with resizable regions
-        gs = pn.GridStack(
-            sizing_mode='stretch_both',
-            allow_resize=False,
-            allow_drag=False,
-        )
+        # A static GridSpec, not a GridStack: drag and resize are not used, and GridStack syncs the
+        # client's grid back to the server. Below 768 px gridstack.js collapses to one column, and
+        # that state overwrites the server layout (zones sharing a cell are dropped), breaking it
+        # for every later browser too.
+        gs = pn.GridSpec(sizing_mode='stretch_both')
 
         gs = self.make_half_layout(gs, layout_zone, "left")
         gs = self.make_half_layout(gs, layout_zone, "right")
