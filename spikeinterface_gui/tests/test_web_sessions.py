@@ -39,14 +39,39 @@ def test_closed_web_windows_are_released(analyzer_folder):
     assert _live_controllers() == before
 
 
-def test_web_layout_is_static(analyzer_folder):
-    """The zones sit in a static grid that the browser cannot rewrite (it used to be a GridStack)."""
-    pn = pytest.importorskip("panel")
+def _grid_state(grid, cells):
+    return [
+        {"id": str(id(obj)), "y0": y0, "x0": x0, "y1": y1, "x1": x1}
+        for obj, (y0, x0, y1, x1) in zip(grid.objects.values(), cells)
+    ]
+
+
+def test_web_layout_keeps_every_zone(analyzer_folder):
+    """A one-column layout from a narrow browser is ignored; a real move is applied."""
+    pytest.importorskip("panel")
+    from spikeinterface_gui.utils_panel import SafeGridStack
+
     analyzer = si.load_sorting_analyzer(analyzer_folder / "sorting_analyzer", load_extensions=False)
     win = run_mainwindow(analyzer, mode="web", start_app=False, panel_window_servable=False)
     grid = win.main_layout[0]
-    assert type(grid) is pn.GridSpec
-    assert len(grid.objects) == len(win.all_tabs)
+    assert isinstance(grid, SafeGridStack)
+    assert grid.allow_drag and grid.allow_resize
+    zones = list(grid.objects.values())
+    assert len(zones) == len(win.all_tabs) > 1
+    cells = list(grid.objects)
+
+    # What gridstack.js sends after switching to one column: every zone in column 0.
+    grid.state = _grid_state(grid, [(i, 0, i + 1, 1) for i in range(len(zones))])
+    assert list(grid.objects) == cells
+
+    # Zones on the same cell would overwrite each other.
+    grid.state = _grid_state(grid, [cells[0]] * len(zones))
+    assert list(grid.objects) == cells
+
+    # A real move: swap the first two zones.
+    moved = [cells[1], cells[0], *cells[2:]]
+    grid.state = _grid_state(grid, moved)
+    assert dict(zip(moved, zones)) == dict(grid.objects)
 
 
 def test_hidden_tab_views_are_built_on_demand(analyzer_folder):

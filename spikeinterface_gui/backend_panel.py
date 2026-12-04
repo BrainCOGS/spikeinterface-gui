@@ -338,7 +338,9 @@ class PanelMainWindow:
 
 
     def create_main_layout(self):
-        from .utils_panel import KeyboardShortcut, KeyboardShortcuts
+        from .utils_panel import KeyboardShortcut, KeyboardShortcuts, SafeGridStack
+
+        pn.extension("gridstack")
 
         preset = self.layout_dict
 
@@ -368,11 +370,13 @@ class PanelMainWindow:
                     )
                 )
 
-        # A static GridSpec, not a GridStack: drag and resize are not used, and GridStack syncs the
-        # client's grid back to the server. Below 768 px gridstack.js collapses to one column, and
-        # that state overwrites the server layout (zones sharing a cell are dropped), breaking it
-        # for every later browser too.
-        gs = pn.GridSpec(sizing_mode='stretch_both')
+        # Zones can be dragged by their grip and resized; SafeGridStack keeps a narrow
+        # browser from collapsing the grid to one column and dropping zones.
+        gs = SafeGridStack(
+            sizing_mode='stretch_both',
+            allow_resize=True,
+            allow_drag=True,
+        )
 
         gs = self.make_half_layout(gs, layout_zone, "left")
         gs = self.make_half_layout(gs, layout_zone, "right")
