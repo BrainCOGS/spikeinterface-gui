@@ -185,7 +185,7 @@ class Controller():
                 print('\tLoading spike_amplitudes')
             sa_ext = analyzer.get_extension('spike_amplitudes')
             if sa_ext is not None:
-                self.spike_amplitudes = sa_ext.get_data()
+                self.spike_amplitudes = sa_ext.get_data(copy=False)
             else:
                 self.spike_amplitudes = None
 
@@ -198,7 +198,7 @@ class Controller():
                 print('\tLoading amplitude_scalings')
             sa_ext = analyzer.get_extension('amplitude_scalings')
             if sa_ext is not None:
-                self.amplitude_scalings = sa_ext.get_data()
+                self.amplitude_scalings = sa_ext.get_data(copy=False)
             else:
                 self.amplitude_scalings = None
 
@@ -211,7 +211,7 @@ class Controller():
                 print('\tLoading spike_locations')
             sl_ext = analyzer.get_extension('spike_locations')
             if sl_ext is not None:
-                self.spike_depths = sl_ext.get_data()["y"]
+                self.spike_depths = sl_ext.get_data(copy=False)["y"]
             else:
                 self.spike_depths = None
 
@@ -325,14 +325,16 @@ class Controller():
         num_seg = self.analyzer.get_num_segments()
         self.num_spikes = self.analyzer.sorting.count_num_spikes_per_unit(outputs="dict")
 
-        if self.analyzer._lazy:
+        aligned_dtype = np.dtype(minimum_spike_dtype, align=True)
+        if self.analyzer._lazy or self.analyzer.sorting.to_spike_vector().dtype == aligned_dtype:
             # If the analyzer is lazy, avoid materializing the full spike vector, which can be very large.
+            # If the vector is already aligned, share it: the views only read it.
             self.spikes = self.analyzer.sorting.to_spike_vector()
         else:
             # In this case we make a copy with align=True, which is required for np.searchsorted
             # (and therefore trace views) to be fast.
             spike_vector = self.analyzer.sorting.to_spike_vector()
-            self.spikes = np.zeros(spike_vector.size, dtype=np.dtype(minimum_spike_dtype, align=True))
+            self.spikes = np.zeros(spike_vector.size, dtype=aligned_dtype)
             self.spikes['sample_index'] = spike_vector['sample_index']
             self.spikes['unit_index'] = spike_vector['unit_index']
             self.spikes['segment_index'] = spike_vector['segment_index']
@@ -459,6 +461,11 @@ class Controller():
         self.final_spike_samples = [segment_spike_vector[-1][0] for segment_spike_vector in spike_vector2]
         # this is dict of list because per segment spike_indices[segment_index][unit_id]
         spike_indices_abs = spike_vector_to_indices(spike_vector2, self.unit_ids, absolute_index=True)
+        if num_seg == 1:
+            # with one segment, relative and absolute indices are the same
+            self._spike_index_by_segment_and_units = spike_indices_abs
+            self._spike_index_by_units = dict(spike_indices_abs[0])
+            return
         spike_indices = spike_vector_to_indices(spike_vector2, self.unit_ids)
         # this is flatten
         spike_per_seg = [s.size for s in spike_vector2]
