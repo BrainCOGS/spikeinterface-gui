@@ -185,7 +185,7 @@ class Controller():
                 print('\tLoading spike_amplitudes')
             sa_ext = analyzer.get_extension('spike_amplitudes')
             if sa_ext is not None:
-                self.spike_amplitudes = sa_ext.get_data()
+                self.spike_amplitudes = sa_ext.get_data(copy=False)
             else:
                 self.spike_amplitudes = None
 
@@ -198,7 +198,7 @@ class Controller():
                 print('\tLoading amplitude_scalings')
             sa_ext = analyzer.get_extension('amplitude_scalings')
             if sa_ext is not None:
-                self.amplitude_scalings = sa_ext.get_data()
+                self.amplitude_scalings = sa_ext.get_data(copy=False)
             else:
                 self.amplitude_scalings = None
 
@@ -211,7 +211,7 @@ class Controller():
                 print('\tLoading spike_locations')
             sl_ext = analyzer.get_extension('spike_locations')
             if sl_ext is not None:
-                self.spike_depths = sl_ext.get_data()["y"]
+                self.spike_depths = sl_ext.get_data(copy=False)["y"]
             else:
                 self.spike_depths = None
 
@@ -325,14 +325,16 @@ class Controller():
         num_seg = self.analyzer.get_num_segments()
         self.num_spikes = self.analyzer.sorting.count_num_spikes_per_unit(outputs="dict")
 
-        if self.analyzer._lazy:
+        aligned_dtype = np.dtype(minimum_spike_dtype, align=True)
+        if self.analyzer._lazy or self.analyzer.sorting.to_spike_vector().dtype == aligned_dtype:
             # If the analyzer is lazy, avoid materializing the full spike vector, which can be very large.
+            # If the vector is already aligned, share it: the views only read it.
             self.spikes = self.analyzer.sorting.to_spike_vector()
         else:
             # In this case we make a copy with align=True, which is required for np.searchsorted
             # (and therefore trace views) to be fast.
             spike_vector = self.analyzer.sorting.to_spike_vector()
-            self.spikes = np.zeros(spike_vector.size, dtype=np.dtype(minimum_spike_dtype, align=True))
+            self.spikes = np.zeros(spike_vector.size, dtype=aligned_dtype)
             self.spikes['sample_index'] = spike_vector['sample_index']
             self.spikes['unit_index'] = spike_vector['unit_index']
             self.spikes['segment_index'] = spike_vector['segment_index']
@@ -459,6 +461,11 @@ class Controller():
         self.final_spike_samples = [segment_spike_vector[-1][0] for segment_spike_vector in spike_vector2]
         # this is dict of list because per segment spike_indices[segment_index][unit_id]
         spike_indices_abs = spike_vector_to_indices(spike_vector2, self.unit_ids, absolute_index=True)
+        if num_seg == 1:
+            # with one segment, relative and absolute indices are the same
+            self._spike_index_by_segment_and_units = spike_indices_abs
+            self._spike_index_by_units = dict(spike_indices_abs[0])
+            return
         spike_indices = spike_vector_to_indices(spike_vector2, self.unit_ids)
         # this is flatten
         spike_per_seg = [s.size for s in spike_vector2]
@@ -477,7 +484,7 @@ class Controller():
         possible_class_views = get_all_possible_views()
         view_class = possible_class_views[view_name]
         if view_class._depend_on is not None:
-            depencies_ok = all(self.has_extension(k) for k in view_class._depend_on)
+            depencies_ok = all(self.has_extension(k) or self.can_compute_on_demand(k) for k in view_class._depend_on)
             if not depencies_ok:
                 if self.verbose:
                     print(view_name, 'does not have all dependencies', view_class._depend_on)                
@@ -898,6 +905,11 @@ class Controller():
             else:
                 return extension_name in self.analyzer.extensions
 
+    def can_compute_on_demand(self, extension_name):
+        """Whether the views can do without this extension, computing what they show when needed."""
+        # see compute_correlograms_for_units
+        return extension_name == "correlograms"
+
     def handle_metrics(self):
         return self.metrics is not None
 
@@ -974,7 +986,47 @@ class Controller():
         ext = self.analyzer.compute("correlograms", save=self.save_on_compute, window_ms=window_ms, bin_ms=bin_ms)
         self.correlograms, self.correlograms_bins = ext.get_data()
         return self.correlograms, self.correlograms_bins
-    
+
+    def compute_correlograms_for_units(self, unit_ids, window_ms, bin_ms):
+        """
+        Correlograms between a few units only, computed from the spikes in memory.
+
+        The `correlograms` extension holds every pair of units, which for large sortings is slow to
+        compute and big (num_units ** 2 * num_bins). The correlogram view only shows the visible
+        units, so without the extension it asks for those. Each pair gives the same counts as in
+        the full matrix. Nothing is saved to the analyzer.
+
+        Returns
+        -------
+        correlograms : np.array
+            A (len(unit_ids), len(unit_ids), num_bins) array, in the order of `unit_ids`.
+        bins : np.array
+            The bin edges in ms.
+        """
+        from spikeinterface.core import NumpySorting
+        from spikeinterface.postprocessing import compute_correlograms
+
+        unit_ids = list(unit_ids)
+        all_unit_ids = list(self.unit_ids)
+        unit_indices = np.array([all_unit_ids.index(unit_id) for unit_id in unit_ids], dtype="int64")
+        if len(unit_ids) > 0:
+            # absolute indices across segments, so sorting them keeps the spike vector order
+            spike_inds = np.sort(np.concatenate([self.get_spike_indices(unit_id, segment_index=None) for unit_id in unit_ids]))
+        else:
+            spike_inds = np.zeros(0, dtype="int64")
+        source = self.spikes[spike_inds]
+
+        new_unit_index = np.full(len(all_unit_ids), -1, dtype="int64")
+        new_unit_index[unit_indices] = np.arange(len(unit_ids))
+        spikes = np.zeros(spike_inds.size, dtype=minimum_spike_dtype)
+        spikes["sample_index"] = source["sample_index"]
+        spikes["unit_index"] = new_unit_index[source["unit_index"]]
+        spikes["segment_index"] = source["segment_index"]
+
+        num_segments = len(self._spike_index_by_segment_and_units)
+        sorting = NumpySorting(spikes, self.sampling_frequency, unit_ids, num_segments=num_segments)
+        return compute_correlograms(sorting, window_ms=window_ms, bin_ms=bin_ms)
+
     def get_isi_histograms(self):
         return self.isi_histograms, self.isi_bins
 

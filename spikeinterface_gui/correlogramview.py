@@ -25,6 +25,8 @@ class CorrelogramView(ViewBase):
         # the settings are changed before self.ccg is set, so that _on_settings_changed
         # does not discard the loaded correlograms
         self.ccg, self.bins = None, None
+        # without the correlograms extension, only the visible units are computed, when shown
+        self.on_demand = not self.controller.has_extension('correlograms')
         ccg, bins = self.controller.get_correlograms()
         if bins is not None:
             # match the loaded correlograms, otherwise any setting change would discard them
@@ -33,7 +35,29 @@ class CorrelogramView(ViewBase):
         if self.controller.has_extension('comparison'):
             # in comparison mode only the ACGs are available, the off-diagonal is zeros
             self.settings['show_cross_correlograms'] = False
+        self._set_ccg(ccg, bins, self.controller.unit_ids)
+
+    def _set_ccg(self, ccg, bins, unit_ids):
+        """The correlograms in use: rows and columns follow unit_ids"""
         self.ccg, self.bins = ccg, bins
+        self._ccg_unit_index = {unit_id: i for i, unit_id in enumerate(unit_ids)}
+
+    def _ensure_ccg(self, visible_unit_ids):
+        """Whether there are correlograms for these units. On demand, computes them if missing."""
+        if not self.on_demand:
+            return self.ccg is not None
+        if len(visible_unit_ids) == 0:
+            return True
+        if self.ccg is not None and all(u in self._ccg_unit_index for u in visible_unit_ids):
+            return True
+        ccg, bins = self.controller.compute_correlograms_for_units(
+            visible_unit_ids, self.settings['window_ms'], self.settings['bin_ms']
+        )
+        self._set_ccg(ccg, bins, visible_unit_ids)
+        return True
+
+    def _get_count(self, unit_id1, unit_id2):
+        return self.ccg[self._ccg_unit_index[unit_id1], self._ccg_unit_index[unit_id2], :]
 
     def _on_settings_changed(self):
         # only a new window/bin needs a re-compute, the display settings just need new figures
@@ -53,17 +77,18 @@ class CorrelogramView(ViewBase):
 
     def get_acg_ymax(self, visible_unit_ids):
         """The y max shared by the auto-correlograms of the visible units, so that they compare"""
-        unit_ids = list(self.controller.unit_ids)
-        inds = [unit_ids.index(unit_id) for unit_id in visible_unit_ids]
-        ymax = max((self.ccg[i, i, :].max() for i in inds), default=0)
+        ymax = max((self._get_count(u, u).max() for u in visible_unit_ids), default=0)
         return float(ymax) * 1.05 if ymax > 0 else 1.
 
     def _compute(self):
-        self.ccg, self.bins = self.controller.compute_correlograms(
-            self.settings['window_ms'],  self.settings['bin_ms']
-        )
         # clear cache
         self.figure_cache = {}
+        if self.on_demand:
+            # computed again for the visible units on refresh
+            self.ccg = None
+            return
+        ccg, bins = self.controller.compute_correlograms(self.settings['window_ms'], self.settings['bin_ms'])
+        self._set_ccg(ccg, bins, self.controller.unit_ids)
 
     def on_unit_color_changed(self):
         # clear cache
@@ -85,7 +110,9 @@ class CorrelogramView(ViewBase):
         self.layout.addWidget(self.grid)
 
     def _reinitialize(self):
-        self.ccg, self.bins = self.controller.get_correlograms()
+        self.on_demand = not self.controller.has_extension('correlograms')
+        ccg, bins = self.controller.get_correlograms()
+        self._set_ccg(ccg, bins, self.controller.unit_ids)
         self.figure_cache = {}
         self._refresh()
 
@@ -93,18 +120,15 @@ class CorrelogramView(ViewBase):
         import pyqtgraph as pg
 
         self.grid.clear()
-        
-        if self.ccg is None:
-            return
-        
+
         visible_unit_ids = self.controller.get_visible_unit_ids()
+        if not self._ensure_ccg(visible_unit_ids):
+            return
 
         n = len(visible_unit_ids)
-        unit_ids = list(self.controller.unit_ids)
         colors = {
             unit_id: self.get_unit_color(unit_id) for unit_id in visible_unit_ids
         }
-        ccg = self.ccg
         bins = self.bins
         acg_plots = []
         
@@ -125,9 +149,7 @@ class CorrelogramView(ViewBase):
                                     item.setPen(color)
                 else:
                     # create new plot
-                    i = unit_ids.index(visible_unit_ids[r])
-                    j = unit_ids.index(visible_unit_ids[c])
-                    count = ccg[i, j, :]
+                    count = self._get_count(unit_id1, unit_id2)
 
                     plot = pg.PlotItem()
                     if not self.settings['display_axis']:
@@ -190,17 +212,14 @@ class CorrelogramView(ViewBase):
         from bokeh.models import Range1d
         from .utils_panel import _bg_color
 
-        if self.ccg is None:
+        visible_unit_ids = self.controller.get_visible_unit_ids()
+        if not self._ensure_ccg(visible_unit_ids):
             return
 
-        visible_unit_ids = self.controller.get_visible_unit_ids()
-
         n = len(visible_unit_ids)
-        unit_ids = list(self.controller.unit_ids)
         colors = {
             unit_id: self.get_unit_color(unit_id) for unit_id in visible_unit_ids
         }
-        ccg = self.ccg
         bins = self.bins
         figures = []
         acg_figs = []
@@ -228,9 +247,7 @@ class CorrelogramView(ViewBase):
                                     renderer.glyph.line_color = color
                 else:
                     # create new figure
-                    i = unit_ids.index(unit1)
-                    j = unit_ids.index(unit2)
-                    count = ccg[i, j, :]
+                    count = self._get_count(unit1, unit2)
 
                     # Create Bokeh figure
                     if first_fig is not None:
@@ -316,4 +333,7 @@ The auto-correlograms share the y axis, so that the firing of the units can be c
 - **show_cross_correlograms** : show the cross-correlograms (upper triangle), or only the
   auto-correlograms side by side. In comparison mode only the auto-correlograms of both
   sorters are available, so this is off by default.
+
+Without a computed `correlograms` extension, the correlograms of the visible units are computed
+when they are shown, so the view also works on large sortings.
 """

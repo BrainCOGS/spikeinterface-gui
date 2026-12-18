@@ -648,6 +648,10 @@ class ControllerComparison(Controller):
         else:
             return Controller.has_extension(self, extension_name)
 
+    def can_compute_on_demand(self, extension_name):
+        # the correlograms are combined from both analyzers, see compute_correlograms
+        return False
+
     def get_information_txt(self):
         nseg = self.analyzer1.get_num_segments()
         nchan = self.analyzer1.get_num_channels()
